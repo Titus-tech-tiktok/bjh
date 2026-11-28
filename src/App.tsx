@@ -7,6 +7,13 @@ import {
 } from 'lucide-react';
 import { GpuMonitorModal, GpuMetrics } from './components/GpuMonitorModal';
 import { runWithConcurrency } from './utils/concurrentQueue';
+import TopToolbar from './components/TopToolbar';
+import TaskTable from './components/TaskTable';
+import SettingsModal from './components/SettingsModal';
+import type {
+  PromptPreset, FissionItem, MasterStatus, MasterTask, AppSettings,
+  MsgState, VoiceOptions, ToastMsg,
+} from './types';
 
 declare global {
   interface Window {
@@ -58,158 +65,6 @@ declare global {
       ) => (() => void) | void;
     };
   }
-}
-
-interface PromptPreset {
-  id: string;
-  name: string;
-  content: string;
-}
-
-interface FissionItem {
-  id: string;
-  index: number;
-  fileName: string;
-  selected: boolean;
-  status: 'queued' | 'ready' | 'picking' | 'rendering' | 'done' | 'stopped';
-  progress: number;
-}
-
-type MasterStatus =
-  | 'queued' | 'extracting' | 'scripting' | 'synthesizing'
-  | 'ready' | 'picking' | 'rendering' | 'done' | 'error' | 'stopped';
-
-interface MasterTask {
-  id: string;
-  group: string;
-  presetName?: string;
-  sourceType: 'ai' | 'link';
-  selected: boolean;
-  expanded: boolean;
-  script: string;
-  audioName: string;
-  audioDurationSec: number;
-  audioPath?: string;
-  fileName: string;
-  status: MasterStatus;
-  progress: number;
-  fissions: FissionItem[];
-}
-
-// 四阶段任务进度推导：单一来源驱动阶段灯颜色与步骤文案
-type StageName = '文案' | '音频' | '画面' | '视频';
-type StageState = 'pending' | 'active' | 'done' | 'error';
-interface ProgressUI {
-  stages: { name: StageName; state: StageState }[];
-  text: string;
-}
-
-const STAGE_NAMES: StageName[] = ['文案', '音频', '画面', '视频'];
-
-function buildStages(states: StageState[]): ProgressUI['stages'] {
-  return STAGE_NAMES.map((name, i) => ({ name, state: states[i] }));
-}
-
-function deriveMasterUI(task: MasterTask): ProgressUI {
-  const p = task.progress;
-  switch (task.status) {
-    case 'queued':
-      return { stages: buildStages(['pending', 'pending', 'pending', 'pending']), text: '排队中' };
-    case 'scripting':
-      return { stages: buildStages(['active', 'pending', 'pending', 'pending']), text: '生成文案中' };
-    case 'synthesizing':
-      return { stages: buildStages(['done', 'active', 'pending', 'pending']), text: '百炼合成音频中' };
-    case 'extracting':
-      return { stages: buildStages(['done', 'active', 'pending', 'pending']), text: '提取链接音频中' };
-    case 'ready':
-      return { stages: buildStages(['done', 'done', 'pending', 'pending']), text: '等待运行' };
-    case 'picking':
-      return { stages: buildStages(['done', 'done', 'active', 'pending']), text: '抽取混剪画面中' };
-    case 'rendering':
-      return { stages: buildStages(['done', 'done', 'done', 'active']), text: `显卡生成视频 ${p}%` };
-    case 'done':
-      return { stages: buildStages(['done', 'done', 'done', 'done']), text: '全部完成' };
-    case 'error':
-      return {
-        stages: buildStages(task.audioPath ? ['done', 'done', 'done', 'error'] : ['error', 'pending', 'pending', 'pending']),
-        text: '生成失败',
-      };
-    case 'stopped':
-      return {
-        stages: buildStages([
-          task.audioPath ? 'done' : 'pending',
-          task.audioPath ? 'done' : 'pending',
-          p > 0 ? 'done' : 'pending',
-          'pending',
-        ]),
-        text: '已停止',
-      };
-    default:
-      return { stages: buildStages(['pending', 'pending', 'pending', 'pending']), text: '等待运行' };
-  }
-}
-
-function deriveFissionUI(fission: FissionItem): ProgressUI {
-  const p = fission.progress;
-  switch (fission.status) {
-    case 'queued':
-      return { stages: buildStages(['done', 'done', 'pending', 'pending']), text: '排队中' };
-    case 'picking':
-      return { stages: buildStages(['done', 'done', 'active', 'pending']), text: '抽取混剪画面中' };
-    case 'rendering':
-      return { stages: buildStages(['done', 'done', 'done', 'active']), text: `显卡生成视频 ${p}%` };
-    case 'done':
-      return { stages: buildStages(['done', 'done', 'done', 'done']), text: '全部完成' };
-    case 'stopped':
-      return { stages: buildStages(['done', 'done', p > 0 ? 'done' : 'pending', 'pending']), text: '已停止' };
-    case 'ready':
-    default:
-      return { stages: buildStages(['done', 'done', 'pending', 'pending']), text: '等待运行' };
-  }
-}
-
-function StageProgress({ ui }: { ui: ProgressUI }) {
-  const cls = (s: StageState): string => {
-    switch (s) {
-      case 'active':
-        return 'text-amber-400 border-amber-500/40 bg-amber-500/10 animate-pulse';
-      case 'done':
-        return 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10';
-      case 'error':
-        return 'text-red-400 border-red-500/40';
-      default:
-        return 'text-zinc-600 border-zinc-800';
-    }
-  };
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center gap-1">
-        {ui.stages.map((s) => (
-          <span
-            key={s.name}
-            className={`px-1.5 py-0.5 rounded border text-[10px] font-medium leading-tight ${cls(s.state)}`}
-          >
-            {s.name}
-          </span>
-        ))}
-      </div>
-      <div className="text-[11px] text-zinc-300 truncate">{ui.text}</div>
-    </div>
-  );
-}
-
-interface AppSettings {
-  llmUrl: string;
-  llmKey: string;
-  llmModel: string;
-  bailianKey: string;
-  bailianTtsModel: string;
-  bailianVoice: string;
-  bailianAsrModel: string;
-  apiConcurrency: number;
-  ffmpegConcurrency: number;
-  materialDir: string;
-  outputDir: string;
 }
 
 const STORAGE_GROUPS_KEY = 'baijinlai_custom_groups';
@@ -1366,550 +1221,73 @@ export default function BaiJinLaiMatrixStudio() {
 
       {activeMode === 'batch' ? (
         <div className="flex-1 flex flex-col overflow-hidden">
-          {/* 全局状态进度看板 */}
-          <div className="bg-[#11151E] border-b border-zinc-800/80 px-6 py-2.5 flex flex-col gap-2 shrink-0">
-            <div className="flex items-center justify-between text-xs">
-              <div className="flex items-center gap-6">
-                <span className="text-zinc-400">
-                  母版任务：<strong className="text-zinc-100 font-mono">{tasks.length}</strong>
-                </span>
-                <span className="text-zinc-400">
-                  成片总计：<strong className="text-amber-400 font-mono">{allItemsCount}</strong>
-                </span>
-                <span className="text-zinc-400">
-                  渲染中：<strong className="text-blue-400 font-mono">{renderingItemsCount}</strong>
-                </span>
-                <span className="text-zinc-400">
-                  已直出：<strong className="text-emerald-400 font-mono">{doneItemsCount}</strong>
-                </span>
-              </div>
+          <TopToolbar
+            tasksCount={tasks.length}
+            allItemsCount={allItemsCount}
+            renderingItemsCount={renderingItemsCount}
+            doneItemsCount={doneItemsCount}
+            globalPercent={globalPercent}
+            poolRemainingSec={poolRemainingSec}
+            onOpenOutputFolder={() => {
+              if (!ensureDesktop()) return;
+              window.baijinlaiAPI?.openOutputFolder?.(settings.outputDir);
+            }}
+            createTab={createTab}
+            setCreateTab={setCreateTab}
+            isAddingGroupInline={isAddingGroupInline}
+            setIsAddingGroupInline={setIsAddingGroupInline}
+            inlineGroupName={inlineGroupName}
+            setInlineGroupName={setInlineGroupName}
+            handleConfirmInlineGroup={handleConfirmInlineGroup}
+            groups={groups}
+            selectedCreateGroup={selectedCreateGroup}
+            setSelectedCreateGroup={setSelectedCreateGroup}
+            presets={presets}
+            selectedPresetId={selectedPresetId}
+            setSelectedPresetId={setSelectedPresetId}
+            setShowSettings={setShowSettings}
+            topicInput={topicInput}
+            setTopicInput={setTopicInput}
+            batchCount={batchCount}
+            setBatchCount={setBatchCount}
+            linkInput={linkInput}
+            setLinkInput={setLinkInput}
+            handleCreateTasks={handleCreateTasks}
+            filterGroup={filterGroup}
+            setFilterGroup={setFilterGroup}
+            selectedCount={selectedMasterIds.length}
+            isRunning={isRunning}
+            runSelected={runSelected}
+            runIncomplete={runIncomplete}
+            stopRun={stopRun}
+            onDeleteSelected={() => setTasks((prev) => prev.filter((t) => !t.selected))}
+            batchMoveGroup={batchMoveGroup}
+            setBatchMoveGroup={setBatchMoveGroup}
+            handleBatchMoveGroup={handleBatchMoveGroup}
+          />
 
-              <div className="flex items-center gap-3">
-                <span className="text-amber-300 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-lg font-mono">
-                  素材池余量：{formatSec(poolRemainingSec)}
-                </span>
-                <button
-                  onClick={() => {
-                    if (!ensureDesktop()) return;
-                    window.baijinlaiAPI?.openOutputFolder?.(settings.outputDir);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center gap-1.5 cursor-pointer"
-                >
-                  <FolderOpen className="w-3.5 h-3.5 text-amber-400" /> 打开成品目录
-                </button>
-                <span className="font-mono text-emerald-400 font-bold w-10 text-right">{globalPercent}%</span>
-              </div>
-            </div>
-
-            <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-amber-500 via-amber-400 to-emerald-400 transition-all duration-500"
-                style={{ width: `${globalPercent}%` }}
-              />
-            </div>
-          </div>
-
-          {/* 双模式新建任务台 */}
-          <div className="px-6 py-3 bg-[#0D1017] border-b border-zinc-800/80 flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-2 flex-1 min-w-0">
-              {/* 新建模式切换 */}
-              <div className="flex bg-zinc-900 p-0.5 rounded-xl border border-zinc-800 shrink-0 text-xs">
-                <button
-                  onClick={() => setCreateTab('ai')}
-                  className={`px-3 py-1.5 rounded-lg cursor-pointer transition-all ${
-                    createTab === 'ai'
-                      ? 'bg-zinc-800 text-amber-400 font-medium'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  AI写文案
-                </button>
-                <button
-                  onClick={() => setCreateTab('link')}
-                  className={`px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition-all ${
-                    createTab === 'link'
-                      ? 'bg-zinc-800 text-amber-400 font-medium'
-                      : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  <Link2 className="w-3.5 h-3.5" /> 视频链接提取
-                </button>
-              </div>
-
-              {/* 自定义分组选择与快捷新建 */}
-              {isAddingGroupInline ? (
-                <div className="flex items-center gap-1 bg-zinc-900 border border-amber-500/60 rounded-xl px-2 py-1 shrink-0">
-                  <input
-                    autoFocus
-                    type="text"
-                    value={inlineGroupName}
-                    onChange={(e) => setInlineGroupName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleConfirmInlineGroup();
-                      if (e.key === 'Escape') {
-                        setInlineGroupName('');
-                        setIsAddingGroupInline(false);
-                      }
-                    }}
-                    placeholder="新分组名"
-                    className="w-20 bg-transparent text-xs text-zinc-100 outline-none px-1"
-                  />
-                  <button
-                    onClick={handleConfirmInlineGroup}
-                    className="p-1 rounded-lg bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 cursor-pointer"
-                  >
-                    <Check className="w-3 h-3" />
-                  </button>
-                  <button
-                    onClick={() => {
-                      setInlineGroupName('');
-                      setIsAddingGroupInline(false);
-                    }}
-                    className="p-1 rounded-lg text-zinc-400 hover:text-zinc-200 cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-xl overflow-hidden shrink-0">
-                  <select
-                    value={selectedCreateGroup}
-                    onChange={(e) => setSelectedCreateGroup(e.target.value)}
-                    className="bg-transparent pl-2.5 pr-1.5 py-2 text-xs text-amber-300 font-medium outline-none cursor-pointer"
-                  >
-                    {groups.map((g) => (
-                      <option key={g} value={g} className="bg-zinc-900 text-zinc-100">
-                        {g}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    onClick={() => setIsAddingGroupInline(true)}
-                    className="px-2 py-2 border-l border-zinc-800 text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 transition-colors cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-
-              {createTab === 'ai' ? (
-                <>
-                  {/* 预设提示词组选择器 */}
-                  <div className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-xl overflow-hidden shrink-0">
-                    <select
-                      value={selectedPresetId}
-                      onChange={(e) => setSelectedPresetId(e.target.value)}
-                      className="bg-transparent pl-2.5 pr-2 py-2 text-xs text-zinc-200 font-medium outline-none cursor-pointer max-w-[150px]"
-                    >
-                      {presets.map((p) => (
-                        <option key={p.id} value={p.id} className="bg-zinc-900 text-zinc-100">
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      onClick={() => setShowSettings(true)}
-                      className="px-2 py-2 border-l border-zinc-800 text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 transition-colors cursor-pointer"
-                    >
-                      <Settings className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {/* 补充主题输入框（可选） */}
-                  <input
-                    type="text"
-                    value={topicInput}
-                    onChange={(e) => setTopicInput(e.target.value)}
-                    placeholder="补充选题方向，留空则直接按所选提示词生成..."
-                    className="flex-1 min-w-[140px] max-w-sm bg-zinc-900 border border-zinc-700/80 focus:border-amber-500 rounded-xl px-3 py-2 text-xs text-zinc-100 outline-none"
-                  />
-
-                  <div className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-xl px-2.5 py-1.5 text-xs shrink-0">
-                    <span className="text-zinc-400 mr-1">数量</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={100}
-                      value={batchCount}
-                      onChange={(e) => setBatchCount(Number(e.target.value))}
-                      className="w-8 bg-transparent text-amber-400 font-mono font-bold text-center outline-none"
-                    />
-                  </div>
-                </>
-              ) : (
-                <textarea
-                  rows={1}
-                  value={linkInput}
-                  onChange={(e) => setLinkInput(e.target.value)}
-                  placeholder="粘贴视频链接，多条请换行..."
-                  className="flex-1 max-w-lg bg-zinc-900 border border-zinc-700/80 focus:border-amber-500 rounded-xl px-3.5 py-2 text-xs text-zinc-100 outline-none resize-none"
-                />
-              )}
-
-              <button
-                onClick={handleCreateTasks}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-600 hover:from-amber-300 hover:to-amber-500 text-zinc-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
-              >
-                <PlusCircle className="w-3.5 h-3.5" />
-                {createTab === 'ai' ? '生成任务' : '提取并生成'}
-              </button>
-            </div>
-
-            {/* 右侧分组筛选与批量操作 */}
-            <div className="flex items-center gap-2 shrink-0">
-              <select
-                value={filterGroup}
-                onChange={(e) => setFilterGroup(e.target.value)}
-                className="bg-zinc-900 border border-zinc-800 rounded-xl px-2.5 py-2 text-xs text-zinc-300 outline-none cursor-pointer"
-              >
-                <option value="ALL">全部分组</option>
-                {groups.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
-                  </option>
-                ))}
-              </select>
-
-              <button
-                disabled={selectedMasterIds.length === 0 || isRunning}
-                onClick={runSelected}
-                className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 disabled:opacity-40 text-xs text-amber-300 font-medium flex items-center gap-1.5 cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" /> 运行选中
-              </button>
-              <button
-                disabled={isRunning}
-                onClick={runIncomplete}
-                className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs text-zinc-200 flex items-center gap-1.5 cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5 text-amber-400" /> 运行未完成
-              </button>
-              {isRunning && (
-                <button
-                  onClick={stopRun}
-                  className="px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-xs text-red-400 font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" /> 停止运行
-                </button>
-              )}
-              <button
-                disabled={selectedMasterIds.length === 0}
-                onClick={() => setTasks((prev) => prev.filter((t) => !t.selected))}
-                className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-red-950/50 border border-zinc-800 disabled:opacity-40 text-xs text-zinc-400 hover:text-red-400 flex items-center gap-1.5 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" /> 删除
-              </button>
-              <select
-                value={batchMoveGroup}
-                disabled={selectedMasterIds.length === 0}
-                onChange={(e) => {
-                  const g = e.target.value;
-                  if (!g) return;
-                  setBatchMoveGroup(g);
-                  handleBatchMoveGroup(g);
-                  setBatchMoveGroup('');
-                }}
-                className="bg-zinc-900 border border-zinc-800 rounded-xl px-2.5 py-2 text-xs text-zinc-300 outline-none cursor-pointer disabled:opacity-40"
-              >
-                <option value="" disabled>
-                  批量移动分组
-                </option>
-                {groups.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* 树状折叠任务列表 */}
-          <div className="flex-1 overflow-auto px-6 py-4">
-            <div className="rounded-2xl border border-zinc-800/90 bg-[#11151E] overflow-hidden">
-              <table className="w-full text-left border-collapse table-fixed">
-                <thead>
-                  <tr className="border-b border-zinc-800 bg-zinc-900/90 text-[11px] text-zinc-400">
-                    <th className="w-10 py-3 px-3 text-center">
-                      <input
-                        type="checkbox"
-                        checked={visibleTasks.length > 0 && visibleTasks.every((t) => t.selected)}
-                        onChange={() => {
-                          const all = visibleTasks.every((t) => t.selected);
-                          setTasks((prev) =>
-                            prev.map((t): MasterTask =>
-                              filterGroup === 'ALL' || t.group === filterGroup
-                                ? { ...t, selected: !all }
-                                : t
-                            )
-                          );
-                        }}
-                        className="accent-amber-500 cursor-pointer"
-                      />
-                    </th>
-                    <th className="w-44 py-3 px-2">任务目录 / 所属分组</th>
-                    <th className="w-[360px] py-3 px-3">口播文案</th>
-                    <th className="w-48 py-3 px-3">百炼语音资产</th>
-                    <th className="w-44 py-3 px-3">画面裂变</th>
-                    <th className="w-52 py-3 px-3">任务进度</th>
-                    <th className="w-40 py-3 px-3 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-800/70 text-xs">
-                  {visibleTasks.map((task) => {
-                    const fCount = fissionCounts[task.id] ?? 1;
-                    return (
-                      <React.Fragment key={task.id}>
-                        {/* 母版主行 */}
-                        <tr className={task.selected ? 'bg-amber-500/5' : 'hover:bg-zinc-900/50'}>
-                          <td className="py-3 px-3 text-center">
-                            <input
-                              type="checkbox"
-                              checked={task.selected}
-                              onChange={() =>
-                                setTasks((prev) =>
-                                  prev.map((t): MasterTask =>
-                                    t.id === task.id ? { ...t, selected: !t.selected } : t
-                                  )
-                                )
-                              }
-                              className="accent-amber-500 cursor-pointer"
-                            />
-                          </td>
-
-                          {/* 文件夹编号与可切换分组 */}
-                          <td className="py-3 px-2">
-                            <div className="flex items-center gap-1.5">
-                              {task.fissions.length > 0 ? (
-                                <button
-                                  onClick={() =>
-                                    setTasks((prev) =>
-                                      prev.map((t): MasterTask =>
-                                        t.id === task.id ? { ...t, expanded: !t.expanded } : t
-                                      )
-                                    )
-                                  }
-                                  className="p-0.5 rounded hover:bg-zinc-800 text-amber-400 cursor-pointer"
-                                >
-                                  {task.expanded ? (
-                                    <ChevronDown className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <ChevronRight className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                              ) : (
-                                <span className="w-4" />
-                              )}
-                              <span className="font-mono font-bold text-amber-400 truncate">{task.id}</span>
-                              {addingGroupTaskId === task.id ? (
-                                <input
-                                  autoFocus
-                                  value={rowNewGroupName}
-                                  onChange={(e) => setRowNewGroupName(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') confirmRowNewGroup(task.id);
-                                    if (e.key === 'Escape') {
-                                      setAddingGroupTaskId(null);
-                                      setRowNewGroupName('');
-                                    }
-                                  }}
-                                  onBlur={() => confirmRowNewGroup(task.id)}
-                                  placeholder="新分组名"
-                                  className="w-20 px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/60 text-amber-300 text-[10px] outline-none shrink-0"
-                                />
-                              ) : (
-                                <select
-                                  value={task.group}
-                                  onChange={(e) => {
-                                    if (e.target.value === '__new_group__') {
-                                      setAddingGroupTaskId(task.id);
-                                      setRowNewGroupName('');
-                                    } else {
-                                      moveTaskToGroup(task.id, e.target.value);
-                                    }
-                                  }}
-                                  className="px-1.5 py-0.5 rounded bg-zinc-800 text-amber-300/90 text-[10px] outline-none cursor-pointer shrink-0"
-                                >
-                                  {groups.map((g) => (
-                                    <option key={g} value={g} className="bg-zinc-900 text-zinc-100">
-                                      {g}
-                                    </option>
-                                  ))}
-                                  <option value="__new_group__" className="bg-zinc-900 text-amber-400">
-                                    + 新建分组
-                                  </option>
-                                </select>
-                              )}
-                            </div>
-                            <div className="pl-5 mt-1 flex items-center gap-1.5 text-[10px] text-zinc-500 truncate">
-                              {task.presetName && (
-                                <span className="text-zinc-400">[{task.presetName}]</span>
-                              )}
-                              {task.fissions.length > 0 && (
-                                <button
-                                  onClick={() =>
-                                    setTasks((prev) =>
-                                      prev.map((t): MasterTask =>
-                                        t.id === task.id ? { ...t, expanded: !t.expanded } : t
-                                      )
-                                    )
-                                  }
-                                  className="text-amber-400/90 hover:underline cursor-pointer"
-                                >
-                                  含{task.fissions.length}条裂变
-                                </button>
-                              )}
-                            </div>
-                          </td>
-
-                          {/* 固定视口文案 */}
-                          <td className="py-3 px-3">
-                            <div
-                              onClick={() => setEditingTask(task)}
-                              className={`w-full h-11 overflow-y-auto pr-1 leading-relaxed bg-zinc-950/60 border rounded-lg px-2.5 py-1.5 cursor-pointer group relative ${
-                                task.status === 'scripting'
-                                  ? 'border-amber-500/40 text-amber-300/80'
-                                  : task.status === 'error'
-                                  ? 'border-red-500/40 text-red-400'
-                                  : 'border-zinc-800/80 hover:border-amber-500/50 text-zinc-300'
-                              }`}
-                            >
-                              {task.script}
-                              <Edit3 className="w-3 h-3 text-amber-400 opacity-0 group-hover:opacity-100 absolute right-1.5 bottom-1.5" />
-                            </div>
-                          </td>
-
-                          {/* 语音信息 */}
-                          <td className="py-3 px-3">
-                            <div className="flex items-center gap-2">
-                              <button className="w-6 h-6 rounded-full bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
-                                <Volume2 className="w-3 h-3" />
-                              </button>
-                              <div className="truncate">
-                                <div className="text-zinc-200 truncate">{task.audioName}</div>
-                                <div className="text-[11px] font-mono text-emerald-400">
-                                  {task.audioDurationSec > 0 ? `${task.audioDurationSec}s` : '等待文案'}
-                                </div>
-                              </div>
-                            </div>
-                          </td>
-
-                          {/* 裂变操作 */}
-                          <td className="py-3 px-3">
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="number"
-                                min={1}
-                                max={50}
-                                value={fCount}
-                                onChange={(e) =>
-                                  setFissionCounts((prev) => ({
-                                    ...prev,
-                                    [task.id]: Number(e.target.value),
-                                  }))
-                                }
-                                className="w-10 bg-zinc-950 border border-zinc-700 rounded-lg py-1 text-center font-mono text-amber-300 outline-none"
-                              />
-                              <button
-                                onClick={() => handleFission(task)}
-                                className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 font-medium flex items-center gap-1 cursor-pointer shrink-0"
-                              >
-                                <Copy className="w-3 h-3" /> 裂变新画面
-                              </button>
-                            </div>
-                          </td>
-
-                          {/* 任务进度：文案 音频 画面 视频 四阶段状态灯 */}
-                          <td className="py-3 px-3">
-                            <StageProgress ui={deriveMasterUI(task)} />
-                          </td>
-
-                          {/* 操作 */}
-                          <td className="py-3 px-3 text-right">
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                onClick={() => {
-                                  if (!ensureDesktop() || !validateRunConfig()) return;
-                                  isStoppedRef.current = false;
-                                  renderMasterAndChildren(task.id);
-                                }}
-                                className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center gap-1 cursor-pointer"
-                              >
-                                <Zap className="w-3 h-3 text-amber-400" /> {task.status === 'done' ? '重新运行' : '运行'}
-                              </button>
-                              <button
-                                onClick={() => setActiveMode('editor')}
-                                className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 cursor-pointer"
-                              >
-                                精修
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-
-                        {/* 折叠展开的裂变子项行 */}
-                        {task.expanded &&
-                          task.fissions.map((fission) => (
-                            <tr
-                              key={fission.id}
-                              className="bg-[#0C0F16] hover:bg-zinc-900/40 text-zinc-400"
-                            >
-                              <td className="py-2 px-3 text-center" />
-                              <td className="py-2 px-2 pl-6">
-                                <div className="flex items-center gap-1.5 text-[11px]">
-                                  <CornerDownRight className="w-3 h-3 text-zinc-600 shrink-0" />
-                                  <span className="font-mono text-zinc-300">{fission.fileName}</span>
-                                </div>
-                              </td>
-                              <td className="py-2 px-3 text-[11px] text-zinc-500 truncate">
-                                归属目录：{task.group}/{task.id}/
-                              </td>
-                              <td className="py-2 px-3 text-[11px] text-zinc-500 font-mono">
-                                复用 {task.audioName}
-                              </td>
-                              <td className="py-2 px-3 text-[11px] text-zinc-500">
-                                独立随机画面
-                              </td>
-                              <td className="py-2 px-3">
-                                <StageProgress ui={deriveFissionUI(fission)} />
-                              </td>
-                              <td className="py-2 px-3 text-right">
-                                <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    onClick={() => renderSingleFission(task.id, fission.id)}
-                                    className="px-2 py-1 rounded bg-zinc-800/80 hover:bg-zinc-700 text-[11px] text-zinc-200 cursor-pointer"
-                                  >
-                                    运行
-                                  </button>
-                                  <button
-                                    onClick={() =>
-                                      setTasks((prev) =>
-                                        prev.map((t): MasterTask =>
-                                          t.id === task.id
-                                            ? {
-                                                ...t,
-                                                fissions: t.fissions.filter(
-                                                  (f) => f.id !== fission.id
-                                                ),
-                                              }
-                                            : t
-                                        )
-                                      )
-                                    }
-                                    className="p-1 rounded hover:text-red-400 text-zinc-500 cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                      </React.Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <TaskTable
+            visibleTasks={visibleTasks}
+            filterGroup={filterGroup}
+            setTasks={setTasks}
+            groups={groups}
+            fissionCounts={fissionCounts}
+            setFissionCounts={setFissionCounts}
+            addingGroupTaskId={addingGroupTaskId}
+            setAddingGroupTaskId={setAddingGroupTaskId}
+            rowNewGroupName={rowNewGroupName}
+            setRowNewGroupName={setRowNewGroupName}
+            confirmRowNewGroup={confirmRowNewGroup}
+            moveTaskToGroup={moveTaskToGroup}
+            setEditingTask={setEditingTask}
+            handleFission={handleFission}
+            ensureDesktop={ensureDesktop}
+            validateRunConfig={validateRunConfig}
+            isStoppedRef={isStoppedRef}
+            renderMasterAndChildren={renderMasterAndChildren}
+            setActiveMode={setActiveMode}
+            renderSingleFission={renderSingleFission}
+          />
         </div>
       ) : (
         <div className="flex-1 flex flex-col items-center justify-center text-zinc-400 gap-3">
@@ -1924,422 +1302,60 @@ export default function BaiJinLaiMatrixStudio() {
         </div>
       )}
 
-      {/* 系统与接口设置弹窗 */}
-      {showSettings && (
-        <div className="fixed inset-0 bg-black/75 flex items-center justify-center z-50 p-4">
-          <div className="w-full max-w-2xl rounded-2xl bg-[#121620] border border-zinc-800 shadow-2xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between">
-              <span className="font-bold text-amber-400 text-sm">系统与接口设置</span>
-              <button
-                onClick={() => setShowSettings(false)}
-                className="text-zinc-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto text-xs">
-              {/* 1. AI 文案接口 */}
-              <div className="space-y-3">
-                <div className="font-semibold text-zinc-300">AI 文案接口</div>
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="text-zinc-400 block mb-1">接口地址</label>
-                    <input
-                      value={settings.llmUrl}
-                      onChange={(e) => setSettings({ ...settings, llmUrl: e.target.value })}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-zinc-400 block mb-1">模型名称</label>
-                    <input
-                      list="llm-models-list"
-                      value={settings.llmModel}
-                      onChange={(e) => setSettings({ ...settings, llmModel: e.target.value })}
-                      placeholder="选择或手动输入模型"
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-zinc-400 block mb-1">API Key</label>
-                    <input
-                      type="password"
-                      value={settings.llmKey}
-                      onChange={(e) => setSettings({ ...settings, llmKey: e.target.value })}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
-                    />
-                  </div>
-                </div>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <button
-                    onClick={handleFetchModels}
-                    className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs cursor-pointer"
-                  >
-                    获取模型
-                  </button>
-                  <datalist id="llm-models-list">
-                    {llmModels.map((m) => (
-                      <option key={m} value={m} />
-                    ))}
-                  </datalist>
-                  {llmModelMsg && (
-                    <span className={`text-xs ${llmModelMsg.ok ? 'text-emerald-400' : 'text-red-400'}`}>
-                      {llmModelMsg.text}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* 2. 预设提示词组管理 */}
-              <div className="space-y-3 pt-3 border-t border-zinc-800/80">
-                <div className="font-semibold text-zinc-300">预设提示词组</div>
-
-                {/* 已保存的提示词列表 */}
-                <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
-                  {presets.map((preset) => (
-                    <div
-                      key={preset.id}
-                      className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 flex items-start justify-between gap-3"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="font-medium text-amber-400">{preset.name}</div>
-                        <div className="text-zinc-400 mt-1 line-clamp-2 leading-relaxed">
-                          {preset.content}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          onClick={() => handleEditPresetClick(preset)}
-                          className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        {presets.length > 1 && (
-                          <button
-                            onClick={() => {
-                              const next = presets.filter((p) => p.id !== preset.id);
-                              setPresets(next);
-                              if (selectedPresetId === preset.id) {
-                                setSelectedPresetId(next[0].id);
-                              }
-                            }}
-                            className="p-1.5 rounded-lg bg-zinc-900 hover:bg-red-950/60 text-zinc-400 hover:text-red-400 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* 新增/编辑提示词输入区 */}
-                <div className="p-3 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-2.5">
-                  <div className="flex gap-2">
-                    <input
-                      value={presetNameInput}
-                      onChange={(e) => setPresetNameInput(e.target.value)}
-                      placeholder="提示词名称"
-                      className="w-44 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-zinc-200 outline-none"
-                    />
-                    <button
-                      onClick={handleSavePreset}
-                      className="px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-medium cursor-pointer"
-                    >
-                      {editingPresetId ? '更新提示词' : '添加提示词'}
-                    </button>
-                    {editingPresetId && (
-                      <button
-                        onClick={() => {
-                          setEditingPresetId(null);
-                          setPresetNameInput('');
-                          setPresetContentInput('');
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-zinc-800 text-zinc-400 cursor-pointer"
-                      >
-                        取消
-                      </button>
-                    )}
-                  </div>
-                  <textarea
-                    rows={3}
-                    value={presetContentInput}
-                    onChange={(e) => setPresetContentInput(e.target.value)}
-                    placeholder="输入完整提示词指令内容..."
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2.5 text-zinc-200 leading-relaxed outline-none resize-none"
-                  />
-                </div>
-              </div>
-
-              {/* 3. 阿里云百炼语音与识别接口 */}
-              <div className="space-y-3 pt-3 border-t border-zinc-800/80">
-                <div className="font-semibold text-zinc-300">阿里云百炼语音接口</div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="col-span-2">
-                    <label className="text-zinc-400 block mb-1">DashScope API Key</label>
-                    <input
-                      type="password"
-                      value={settings.bailianKey}
-                      onChange={(e) => setSettings({ ...settings, bailianKey: e.target.value })}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-zinc-400 block mb-1">语音合成模型</label>
-                    <input
-                      value={settings.bailianTtsModel}
-                      onChange={(e) => setSettings({ ...settings, bailianTtsModel: e.target.value })}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <label className="text-zinc-400 block mb-1">默认音色</label>
-                    <div className="flex items-center gap-2">
-                      <select
-                        value={settings.bailianVoice}
-                        onChange={(e) => setSettings({ ...settings, bailianVoice: e.target.value })}
-                        className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
-                      >
-                        {voiceOptions.custom.length > 0 && (
-                          <optgroup label="克隆音色">
-                            {voiceOptions.custom.map((v) => (
-                              <option key={v.id} value={v.id}>{v.id}</option>
-                            ))}
-                          </optgroup>
-                        )}
-                        <optgroup label="系统音色">
-                          {voiceOptions.builtin.length > 0 ? (
-                            voiceOptions.builtin.map((v) => (
-                              <option key={v.id} value={v.id}>{v.name}</option>
-                            ))
-                          ) : (
-                            <option value="longxiaochun">longxiaochun</option>
-                          )}
-                        </optgroup>
-                      </select>
-                      <button
-                        onClick={handleAudition}
-                        disabled={auditioning}
-                        className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-zinc-200 text-xs cursor-pointer shrink-0"
-                      >
-                        {auditioning ? '试听中' : '试听'}
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-zinc-400 block mb-1">语音识别模型</label>
-                    <input
-                      value={settings.bailianAsrModel}
-                      onChange={(e) => setSettings({ ...settings, bailianAsrModel: e.target.value })}
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-zinc-400 block mb-1">API 请求并发数</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={30}
-                      value={settings.apiConcurrency}
-                      onChange={(e) =>
-                        setSettings({ ...settings, apiConcurrency: Number(e.target.value) })
-                      }
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-amber-400 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-zinc-400 block mb-1">FFmpeg 本地渲染并发数</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={8}
-                      value={settings.ffmpegConcurrency}
-                      onChange={(e) =>
-                        setSettings({ ...settings, ffmpegConcurrency: Number(e.target.value) })
-                      }
-                      className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-amber-400 font-mono"
-                    />
-                  </div>
-                </div>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <button
-                    onClick={handleListVoices}
-                    className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs cursor-pointer"
-                  >
-                    读取音色
-                  </button>
-                  <button
-                    onClick={() => setShowClonePanel((v) => !v)}
-                    className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs cursor-pointer"
-                  >
-                    克隆新声音
-                  </button>
-                  {voiceMsg && (
-                    <span className={`text-xs ${voiceMsg.ok ? 'text-emerald-400' : 'text-red-400'}`}>
-                      {voiceMsg.text}
-                    </span>
-                  )}
-                </div>
-                {showClonePanel && (
-                  <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-zinc-400 text-xs w-20 shrink-0">音色前缀</span>
-                      <input
-                        value={clonePrefix}
-                        onChange={(e) =>
-                          setClonePrefix(e.target.value.replace(/[^A-Za-z0-9]/g, '').slice(0, 10))
-                        }
-                        placeholder="仅限数字或英文字母"
-                        className="flex-1 bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-1.5 text-zinc-200 text-xs"
-                      />
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-zinc-400 text-xs w-20 shrink-0">参考音频</span>
-                      <button
-                        onClick={handlePickCloneAudio}
-                        className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs cursor-pointer"
-                      >
-                        选择文件
-                      </button>
-                      <span className="text-zinc-500 text-xs truncate flex-1">
-                        {cloneAudioName || '未选择'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={handleCloneVoice}
-                        disabled={cloning}
-                        className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs cursor-pointer disabled:opacity-50"
-                      >
-                        {cloning ? '克隆中' : '开始克隆'}
-                      </button>
-                      <button
-                        onClick={() => setShowClonePanel(false)}
-                        className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs cursor-pointer"
-                      >
-                        取消
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* 4. 自定义分组管理 */}
-              <div className="space-y-3 pt-3 border-t border-zinc-800/80">
-                <div className="font-semibold text-zinc-300">自定义分组管理</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {groups.map((g) => (
-                    <span
-                      key={g}
-                      className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-200 flex items-center gap-1.5"
-                    >
-                      {g}
-                      {g !== '默认分组' && (
-                        <button
-                          onClick={() => {
-                            const next = groups.filter((item) => item !== g);
-                            setGroups(next);
-                            setTasks((prev) =>
-                              prev.map((t): MasterTask =>
-                                t.group === g ? { ...t, group: '默认分组' } : t
-                              )
-                            );
-                            if (selectedCreateGroup === g) setSelectedCreateGroup('默认分组');
-                            if (filterGroup === g) setFilterGroup('ALL');
-                          }}
-                          className="text-zinc-500 hover:text-red-400 cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      )}
-                    </span>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    value={settingsGroupInput}
-                    onChange={(e) => setSettingsGroupInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && settingsGroupInput.trim()) {
-                        addCustomGroup(settingsGroupInput);
-                        setSettingsGroupInput('');
-                      }
-                    }}
-                    placeholder="输入新分组名称"
-                    className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-1.5 text-zinc-200 outline-none"
-                  />
-                  <button
-                    onClick={() => {
-                      if (settingsGroupInput.trim()) {
-                        addCustomGroup(settingsGroupInput);
-                        setSettingsGroupInput('');
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-zinc-800 text-zinc-200 cursor-pointer"
-                  >
-                    添加分组
-                  </button>
-                </div>
-              </div>
-
-              {/* 5. 本地目录路径 */}
-              <div className="space-y-3 pt-3 border-t border-zinc-800/80">
-                <div className="font-semibold text-zinc-300">文件夹路径</div>
-                <div className="space-y-2">
-                  <label className="text-zinc-400 block">消耗型素材文件夹</label>
-                  <div className="flex gap-2">
-                    <input
-                      value={settings.materialDir}
-                      onChange={(e) => setSettings({ ...settings, materialDir: e.target.value })}
-                      className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
-                    />
-                    <button
-                      onClick={async () => {
-                        if (!ensureDesktop()) return;
-                        const p = await window.baijinlaiAPI?.selectFolder?.();
-                        if (p) setSettings((s) => ({ ...s, materialDir: p }));
-                      }}
-                      className="px-3 py-2 rounded-lg bg-zinc-800 text-zinc-200 cursor-pointer"
-                    >
-                      浏览
-                    </button>
-                  </div>
-                </div>
-                <div className="space-y-2">
-                  <label className="text-zinc-400 block">成品输出总目录</label>
-                  <div className="flex gap-2">
-                    <input
-                      value={settings.outputDir}
-                      onChange={(e) => setSettings({ ...settings, outputDir: e.target.value })}
-                      className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
-                    />
-                    <button
-                      onClick={async () => {
-                        if (!ensureDesktop()) return;
-                        const p = await window.baijinlaiAPI?.selectFolder?.();
-                        if (p) setSettings((s) => ({ ...s, outputDir: p }));
-                      }}
-                      className="px-3 py-2 rounded-lg bg-zinc-800 text-zinc-200 cursor-pointer"
-                    >
-                      浏览
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="px-6 py-3.5 border-t border-zinc-800 bg-zinc-900/60 flex justify-end">
-              <button
-                onClick={() => setShowSettings(false)}
-                className="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-600 text-zinc-950 font-semibold text-xs cursor-pointer"
-              >
-                保存设置
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <SettingsModal
+        showSettings={showSettings}
+        setShowSettings={setShowSettings}
+        settings={settings}
+        setSettings={setSettings}
+        handleFetchModels={handleFetchModels}
+        llmModels={llmModels}
+        llmModelMsg={llmModelMsg}
+        presets={presets}
+        handleEditPresetClick={handleEditPresetClick}
+        setPresets={setPresets}
+        selectedPresetId={selectedPresetId}
+        setSelectedPresetId={setSelectedPresetId}
+        editingPresetId={editingPresetId}
+        setEditingPresetId={setEditingPresetId}
+        presetNameInput={presetNameInput}
+        setPresetNameInput={setPresetNameInput}
+        presetContentInput={presetContentInput}
+        setPresetContentInput={setPresetContentInput}
+        handleSavePreset={handleSavePreset}
+        voiceOptions={voiceOptions}
+        handleAudition={handleAudition}
+        auditioning={auditioning}
+        handleListVoices={handleListVoices}
+        showClonePanel={showClonePanel}
+        setShowClonePanel={setShowClonePanel}
+        voiceMsg={voiceMsg}
+        clonePrefix={clonePrefix}
+        setClonePrefix={setClonePrefix}
+        handlePickCloneAudio={handlePickCloneAudio}
+        cloneAudioName={cloneAudioName}
+        handleCloneVoice={handleCloneVoice}
+        cloning={cloning}
+        groups={groups}
+        setGroups={setGroups}
+        setTasks={setTasks}
+        selectedCreateGroup={selectedCreateGroup}
+        setSelectedCreateGroup={setSelectedCreateGroup}
+        filterGroup={filterGroup}
+        setFilterGroup={setFilterGroup}
+        settingsGroupInput={settingsGroupInput}
+        setSettingsGroupInput={setSettingsGroupInput}
+        addCustomGroup={addCustomGroup}
+        onPickMaterialFolder={async () => {
+          if (!ensureDesktop()) return;
+          const p = await window.baijinlaiAPI?.selectFolder?.();
+          if (p) setSettings((s) => ({ ...s, materialDir: p }));
+        }}
+        onPickOutputFolder={async () => {
+          if (!ensureDesktop()) return;
+          const p = await window.baijinlaiAPI?.selectFolder?.();
+          if (p) setSettings((s) => ({ ...s, outputDir: p }));
+        }}
+      />
 
       {/* 单条文案编辑弹窗 */}
       {editingTask && (
