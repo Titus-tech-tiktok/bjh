@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  ChevronDown, ChevronRight, Edit3, Volume2, Copy, Zap, CornerDownRight, Trash2,
+  ChevronDown, ChevronRight, Edit3, Volume2, Copy, Zap, CornerDownRight, Trash2, Square,
 } from 'lucide-react';
 import { MasterTask, FissionItem, StageName, StageState, ProgressUI } from '../types';
 
@@ -119,6 +119,10 @@ export interface TaskTableProps {
   renderMasterAndChildren: (masterId: string) => void;
   setActiveMode: (mode: 'batch' | 'editor') => void;
   renderSingleFission: (masterId: string, fissionId: string) => void;
+  // 音频试听
+  playingTaskId: string | null;
+  onPlayAudio: (taskId: string, audioPath: string) => void;
+  onStopAudio: () => void;
 }
 
 export default function TaskTable(props: TaskTableProps) {
@@ -128,6 +132,7 @@ export default function TaskTable(props: TaskTableProps) {
     confirmRowNewGroup, moveTaskToGroup, setEditingTask, handleFission,
     ensureDesktop, validateRunConfig, isStoppedRef, renderMasterAndChildren,
     setActiveMode, renderSingleFission,
+    playingTaskId, onPlayAudio, onStopAudio,
   } = props;
 
   return (
@@ -155,7 +160,7 @@ export default function TaskTable(props: TaskTableProps) {
               </th>
               <th className="w-44 py-3 px-2">任务目录 / 所属分组</th>
               <th className="w-[360px] py-3 px-3">口播文案</th>
-              <th className="w-48 py-3 px-3">百炼语音资产</th>
+              <th className="w-48 py-3 px-3">音频</th>
               <th className="w-44 py-3 px-3">画面裂变</th>
               <th className="w-52 py-3 px-3">任务进度</th>
               <th className="w-40 py-3 px-3 text-right">操作</th>
@@ -206,7 +211,7 @@ export default function TaskTable(props: TaskTableProps) {
                         ) : (
                           <span className="w-4" />
                         )}
-                        <span className="font-mono font-bold text-amber-400 truncate">{task.id}</span>
+                        <span className="font-mono font-bold text-amber-400 truncate">{task.displayName || task.id}</span>
                         {addingGroupTaskId === task.id ? (
                           <input
                             autoFocus
@@ -280,22 +285,87 @@ export default function TaskTable(props: TaskTableProps) {
                             : 'border-zinc-800/80 hover:border-amber-500/50 text-zinc-300'
                         }`}
                       >
-                        {task.script}
-                        <Edit3 className="w-3 h-3 text-amber-400 opacity-0 group-hover:opacity-100 absolute right-1.5 bottom-1.5" />
+                        {(() => {
+                          // 本地音频模式没有文案：script 里存的是「【本地音频】文件名」这种占位，
+                          // 直接展示会让人误以为是文案。这里识别出来，改显示明确提示。
+                          const isLocalAudioPlaceholder =
+                            typeof task.script === 'string' &&
+                            task.script.startsWith('【本地音频】');
+                          const isEmpty = !task.script || !task.script.trim();
+                          if (isEmpty || isLocalAudioPlaceholder) {
+                            return (
+                              <span className="text-zinc-500 italic">
+                                无文案（本地音频模式，直接用原声出片）
+                              </span>
+                            );
+                          }
+                          return task.script;
+                        })()}
+                        {!(typeof task.script === 'string' && task.script.startsWith('【本地音频】')) && (
+                          <Edit3 className="w-3 h-3 text-amber-400 opacity-0 group-hover:opacity-100 absolute right-1.5 bottom-1.5" />
+                        )}
                       </div>
                     </td>
 
-                    {/* 语音信息 */}
+                    {/* 语音信息（带试听） */}
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2">
-                        <button className="w-6 h-6 rounded-full bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
-                          <Volume2 className="w-3 h-3" />
-                        </button>
+                        {(() => {
+                          const hasAudio = !!task.audioPath;
+                          const playing = playingTaskId === task.id;
+                          return (
+                            <button
+                              disabled={!hasAudio}
+                              title={hasAudio ? (playing ? '点击停止' : '点击试听') : '音频文件尚未生成，无法试听'}
+                              onClick={() => {
+                                if (!hasAudio) return;
+                                if (playing) {
+                                  onStopAudio();
+                                } else {
+                                  onPlayAudio(task.id, task.audioPath!);
+                                }
+                              }}
+                              className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
+                                !hasAudio
+                                  ? 'bg-zinc-900 text-zinc-600 cursor-not-allowed'
+                                  : playing
+                                  ? 'bg-red-500/20 text-red-400 hover:bg-red-500/30 cursor-pointer'
+                                  : 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 cursor-pointer'
+                              }`}
+                            >
+                              {playing ? <Square className="w-3 h-3 fill-current" /> : <Volume2 className="w-3 h-3" />}
+                            </button>
+                          );
+                        })()}
                         <div className="truncate">
                           <div className="text-zinc-200 truncate">{task.audioName}</div>
                           <div className="text-[11px] font-mono text-emerald-400">
-                            {task.audioDurationSec > 0 ? `${task.audioDurationSec}s` : '等待文案'}
+                            {/* 【修复】原来只有"有秒数"和"等待文案"两种。
+                                配音失败时 durationSec=0，却显示"等待文案"——文案早就有了，
+                                这是误导。现在按情况区分：配音失败 / 还没生成 / 真实秒数。 */}
+                            {task.audioDurationSec > 0
+                              ? `${task.audioDurationSec}s`
+                              : task.errorMsg
+                                ? '未配音（失败）'
+                                : task.script && !task.script.startsWith('排队等待')
+                                  ? '未配音'
+                                  : '等待文案'}
                           </div>
+                          {/* 【修复】原来这里只显示一句固定的
+                              「配音未生成或失败，请点该行「重新生成」/ 重新运行」，
+                              完全不读 errorMsg。
+                              实测后果：API Key 无效时，接口明明返回了
+                              「API Key 无效或已过期（HTTP 401）… 服务商原文：…」，
+                              界面上却只说"配音失败"，把用户引向完全错误的方向。
+                              现在优先显示 errorMsg 原文，固定文案只在没有 errorMsg 时兜底。 */}
+                          {task.audioDurationSec <= 0 && task.errorMsg && (
+                            <div
+                              className="text-[10px] text-rose-400 mt-0.5 leading-tight line-clamp-2 whitespace-pre-wrap"
+                              title={task.errorMsg}
+                            >
+                              {task.errorMsg.trim() || '配音未生成或失败，请点该行「重新生成」/ 重新运行'}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -333,16 +403,47 @@ export default function TaskTable(props: TaskTableProps) {
                     {/* 操作 */}
                     <td className="py-3 px-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
-                        <button
-                          onClick={() => {
-                            if (!ensureDesktop() || !validateRunConfig()) return;
-                            isStoppedRef.current = false;
-                            renderMasterAndChildren(task.id);
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center gap-1 cursor-pointer"
-                        >
-                          <Zap className="w-3 h-3 text-amber-400" /> {task.status === 'done' ? '重新运行' : '运行'}
-                        </button>
+                        {(() => {
+                          // 运行中状态：从点下到结束之间，按钮必须是禁用态，
+                          // 否则用户会反复点击，重复触发渲染，互相抢素材和 FFmpeg 进程，
+                          // 结果就是"点了很多次一条都出不来"。
+                          const busy =
+                            task.status === 'queued' ||
+                            task.status === 'picking' ||
+                            task.status === 'rendering' ||
+                            task.status === 'scripting' ||
+                            task.status === 'synthesizing' ||
+                            task.status === 'extracting';
+                          const label = busy
+                            ? task.status === 'picking'
+                              ? '取画面中…'
+                              : task.status === 'rendering'
+                              ? '渲染中…'
+                              : '处理中…'
+                            : task.status === 'done'
+                            ? '重新运行'
+                            : '运行';
+                          return (
+                            <button
+                              disabled={busy}
+                              onClick={() => {
+                                if (busy) return;
+                                if (!ensureDesktop() || !validateRunConfig()) return;
+                                isStoppedRef.current = false;
+                                renderMasterAndChildren(task.id);
+                              }}
+                              className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 ${
+                                busy
+                                  ? 'bg-zinc-900 text-zinc-500 cursor-not-allowed'
+                                  : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer'
+                              }`}
+                              title={busy ? '任务正在运行中，请等待完成或点右上角停止' : ''}
+                            >
+                              <Zap className={`w-3 h-3 ${busy ? 'text-zinc-600' : 'text-amber-400'}`} />
+                              {label}
+                            </button>
+                          );
+                        })()}
                         <button
                           onClick={() => setActiveMode('editor')}
                           className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 cursor-pointer"
@@ -368,7 +469,7 @@ export default function TaskTable(props: TaskTableProps) {
                           </div>
                         </td>
                         <td className="py-2 px-3 text-[11px] text-zinc-500 truncate">
-                          归属目录：{task.group}/{task.id}/
+                          归属目录：{task.group}/{task.displayName || task.id}/
                         </td>
                         <td className="py-2 px-3 text-[11px] text-zinc-500 font-mono">
                           复用 {task.audioName}

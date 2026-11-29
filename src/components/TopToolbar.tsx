@@ -1,4 +1,4 @@
-import { FolderOpen, Link2, Check, X, Plus, Settings, PlusCircle, Play, Square, Trash2 } from 'lucide-react';
+import { FolderOpen, Link2, Check, X, Plus, Settings, PlusCircle, Play, Square, Trash2, AudioLines } from 'lucide-react';
 import { PromptPreset } from '../types';
 
 function formatSec(sec: number): string {
@@ -17,8 +17,11 @@ export interface TopToolbarProps {
   globalPercent: number;
   poolRemainingSec: number;
   onOpenOutputFolder: () => void;
-  createTab: 'ai' | 'link';
-  setCreateTab: (tab: 'ai' | 'link') => void;
+  createTab: 'ai' | 'link' | 'linkAudio' | 'localAudio';
+  settings: { audioFolder?: string };
+  onPickAudioFolder: (dir: string) => void;
+  onOpenPresetSettings: () => void;
+  setCreateTab: (tab: 'ai' | 'link' | 'linkAudio' | 'localAudio') => void;
   isAddingGroupInline: boolean;
   setIsAddingGroupInline: (v: boolean) => void;
   inlineGroupName: string;
@@ -55,6 +58,7 @@ export default function TopToolbar(props: TopToolbarProps) {
   const {
     tasksCount, allItemsCount, renderingItemsCount, doneItemsCount, globalPercent,
     poolRemainingSec, onOpenOutputFolder, createTab, setCreateTab,
+  settings, onPickAudioFolder, onOpenPresetSettings,
     isAddingGroupInline, setIsAddingGroupInline, inlineGroupName, setInlineGroupName,
     handleConfirmInlineGroup, groups, selectedCreateGroup, setSelectedCreateGroup,
     presets, selectedPresetId, setSelectedPresetId, setShowSettings,
@@ -107,8 +111,9 @@ export default function TopToolbar(props: TopToolbarProps) {
       </div>
 
       {/* 双模式新建任务台 */}
-      <div className="px-6 py-3 bg-[#0D1017] border-b border-zinc-800/80 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2 flex-1 min-w-0">
+      <div className="px-6 py-3 bg-[#0D1017] border-b border-zinc-800/80 flex flex-col gap-2.5 shrink-0">
+        {/* ===== 第一排：模式切换 ===== */}
+        <div className="flex items-center gap-2">
           {/* 新建模式切换 */}
           <div className="flex bg-zinc-900 p-0.5 rounded-xl border border-zinc-800 shrink-0 text-xs">
             <button
@@ -131,7 +136,50 @@ export default function TopToolbar(props: TopToolbarProps) {
             >
               <Link2 className="w-3.5 h-3.5" /> 视频链接提取
             </button>
+            <button
+              onClick={() => setCreateTab('linkAudio')}
+              className={`px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition-all ${
+                createTab === 'linkAudio'
+                  ? 'bg-zinc-800 text-emerald-400 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="直接使用链接视频的原声，不转写也不重新配音，只消耗画面素材"
+            >
+              <AudioLines className="w-3.5 h-3.5" /> 链接原声
+            </button>
+            <button
+              onClick={() => setCreateTab('localAudio')}
+              className={`px-3 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer transition-all ${
+                createTab === 'localAudio'
+                  ? 'bg-zinc-800 text-sky-400 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="扫描本地文件夹，每个音频/视频文件生成一个任务"
+            >
+              <FolderOpen className="w-3.5 h-3.5" /> 本地音频
+            </button>
           </div>
+
+          {/* 第一排右侧：当前分组筛选 */}
+          <div className="flex items-center gap-2 ml-auto">
+            <span className="text-[11px] text-zinc-500 whitespace-nowrap">筛选</span>
+            <select
+              value={filterGroup}
+              onChange={(e) => setFilterGroup(e.target.value)}
+              className="bg-zinc-900 border border-zinc-800 rounded-xl px-2.5 py-1.5 text-xs text-zinc-300 outline-none cursor-pointer"
+            >
+              <option value="ALL">全部分组</option>
+              {groups.map((g) => (
+                <option key={g} value={g}>
+                  {g}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* ===== 第二排：参数与操作 ===== */}
+        <div className="flex items-center gap-2 flex-wrap">
 
           {/* 自定义分组选择与快捷新建 */}
           {isAddingGroupInline ? (
@@ -191,12 +239,13 @@ export default function TopToolbar(props: TopToolbarProps) {
 
           {createTab === 'ai' ? (
             <>
-              {/* 预设提示词组选择器 */}
-              <div className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-xl overflow-hidden shrink-0">
+              {/* 预设提示词选择器：有预设直接展示，没有则提示去设置 */}
+              {presets.length > 0 ? (
                 <select
                   value={selectedPresetId}
                   onChange={(e) => setSelectedPresetId(e.target.value)}
-                  className="bg-transparent pl-2.5 pr-2 py-2 text-xs text-zinc-200 font-medium outline-none cursor-pointer max-w-[150px]"
+                  title={presets.find((p) => p.id === selectedPresetId)?.content || ''}
+                  className="shrink-0 bg-zinc-900 border border-zinc-700/80 rounded-xl pl-2.5 pr-7 py-2 text-xs text-amber-300 font-medium outline-none cursor-pointer max-w-[180px]"
                 >
                   {presets.map((p) => (
                     <option key={p.id} value={p.id} className="bg-zinc-900 text-zinc-100">
@@ -204,13 +253,15 @@ export default function TopToolbar(props: TopToolbarProps) {
                     </option>
                   ))}
                 </select>
+              ) : (
                 <button
-                  onClick={() => setShowSettings(true)}
-                  className="px-2 py-2 border-l border-zinc-800 text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 transition-colors cursor-pointer"
+                  onClick={() => onOpenPresetSettings()}
+                  className="shrink-0 px-3 py-2 rounded-xl bg-zinc-900 border border-amber-600/50 text-amber-400 hover:bg-zinc-800 text-xs cursor-pointer whitespace-nowrap"
+                  title="还没有预设提示词，点这里去设置里添加"
                 >
-                  <Settings className="w-3.5 h-3.5" />
+                  未设置提示词，点此去设置
                 </button>
-              </div>
+              )}
 
               {/* 补充主题输入框（可选） */}
               <input
@@ -233,12 +284,35 @@ export default function TopToolbar(props: TopToolbarProps) {
                 />
               </div>
             </>
+          ) : createTab === 'localAudio' ? (
+            <div className="flex-1 max-w-lg flex items-center gap-2">
+              <input
+                readOnly
+                value={settings.audioFolder || ''}
+                placeholder="尚未选择音频文件夹..."
+                className="flex-1 bg-zinc-900 border border-zinc-700/80 rounded-xl px-3 py-2 text-xs text-zinc-300 outline-none"
+              />
+              <button
+                onClick={async () => {
+                  const api = (window as any).baijinlaiAPI;
+                  const dir = await api?.selectAudioFolder?.();
+                  if (dir) onPickAudioFolder(dir);
+                }}
+                className="px-3 py-2 rounded-xl bg-sky-700 hover:bg-sky-600 text-white text-xs cursor-pointer whitespace-nowrap flex items-center gap-1"
+              >
+                <FolderOpen className="w-3.5 h-3.5" /> 选择文件夹
+              </button>
+            </div>
           ) : (
             <textarea
               rows={1}
               value={linkInput}
               onChange={(e) => setLinkInput(e.target.value)}
-              placeholder="粘贴视频链接，多条请换行..."
+              placeholder={
+                createTab === 'linkAudio'
+                  ? '粘贴抖音/B站/小红书等分享链接，直接取其原声配画面...'
+                  : '粘贴视频链接，多条请换行...'
+              }
               className="flex-1 max-w-lg bg-zinc-900 border border-zinc-700/80 focus:border-amber-500 rounded-xl px-3.5 py-2 text-xs text-zinc-100 outline-none resize-none"
             />
           )}
@@ -248,24 +322,15 @@ export default function TopToolbar(props: TopToolbarProps) {
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-600 hover:from-amber-300 hover:to-amber-500 text-zinc-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             <PlusCircle className="w-3.5 h-3.5" />
-            {createTab === 'ai' ? '生成任务' : '提取并生成'}
+            {createTab === 'ai'
+              ? '生成任务'
+              : createTab === 'linkAudio'
+              ? '原声配画面'
+              : createTab === 'localAudio'
+              ? '扫描并建任务'
+              : '提取并生成'}
           </button>
-        </div>
 
-        {/* 右侧分组筛选与批量操作 */}
-        <div className="flex items-center gap-2 shrink-0">
-          <select
-            value={filterGroup}
-            onChange={(e) => setFilterGroup(e.target.value)}
-            className="bg-zinc-900 border border-zinc-800 rounded-xl px-2.5 py-2 text-xs text-zinc-300 outline-none cursor-pointer"
-          >
-            <option value="ALL">全部分组</option>
-            {groups.map((g) => (
-              <option key={g} value={g}>
-                {g}
-              </option>
-            ))}
-          </select>
 
           <button
             disabled={selectedCount === 0 || isRunning}
@@ -318,7 +383,7 @@ export default function TopToolbar(props: TopToolbarProps) {
             ))}
           </select>
         </div>
-      </div>
+        </div>
     </>
   );
 }

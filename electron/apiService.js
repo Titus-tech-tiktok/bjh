@@ -1,21 +1,28 @@
 const fs = require('fs');
 const path = require('path');
 const { generateScripts } = require('./deepseek');
-const { synthesizeTTS } = require('./bailian');
+const { synthesizeTTS, deriveModelFromVoiceId, QWEN_VOICES, QWEN_DEFAULT_VOICE, COSY_DEFAULT_VOICE, KNOWN_TTS_MODELS, DEFAULT_TTS_MODEL } = require('./bailian');
 const { getMediaDuration } = require('./ffmpegEngine');
 
 const DASHSCOPE = 'https://dashscope.aliyuncs.com';
 
-async function fetchJson(url, opts) {
-  const res = await fetch(url, opts);
-  const text = await res.text();
+async function fetchJson(url, opts = {}) {
+  // 统一走代理出口：DashScope 国内可直连，但经代理同样可用，保持一致行为
+  const { netRequest } = require('./proxySetup');
+  const res = await netRequest(url, {
+    method: opts.method || 'GET',
+    headers: opts.headers || {},
+    body: opts.body,
+    timeout: 90000,
+  });
+  const text = res.text;
   let data;
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
     data = { raw: text };
   }
-  if (!res.ok) {
+  if (res.status < 200 || res.status >= 300) {
     throw new Error(`HTTP ${res.status}: ${text.slice(0, 300)}`);
   }
   return data;
@@ -106,9 +113,11 @@ async function transcribeAudio({ apiKey, model, filePath }) {
   }
   if (!transcriptionUrl) throw new Error('百炼 ASR 等待超时');
 
-  const tr = await fetch(transcriptionUrl);
-  if (!tr.ok) throw new Error(`下载转写结果失败 HTTP ${tr.status}`);
-  const trData = await tr.json();
+  // 【修复 P2-2】原来用裸 fetch，代理模式下会直连超时（用户开了代理就下不来转写结果）。
+  // 统一走 netRequest，和其余请求保持一致的行为。
+  const tr = await netRequest(transcriptionUrl, { timeout: 120000 });
+  if (tr.status < 200 || tr.status >= 300) throw new Error(`下载转写结果失败 HTTP ${tr.status}`);
+  const trData = tr.json();
   const transcripts = (trData && trData.transcripts) || [];
   const text =
     (transcripts[0] && transcripts[0].text) ||
@@ -125,16 +134,42 @@ function buildLlmBaseCandidates(raw) {
   return [...new Set([normalized, trimmed])];
 }
 
+// ============================================================
+// HTTP header 值必须是 ASCII（0x20-0x7E）。
+// undici/fetch 遇到中文、全角字符会直接抛：
+//   TypeError: Cannot convert argument to a ByteString because the character
+//   at index N has a value of X which is greater than 255.
+// 用户看到的是一句英文崩溃，完全不知道是自己把中文复制进了 Key 或地址。
+// 这里提前拦住，报"哪个字段、含什么非法字符"，让用户知道去改哪一栏。
+// ============================================================
+function assertAsciiHeader(value, fieldName) {
+  const s = String(value == null ? '' : value);
+  const trimmed = s.trim();
+  if (!trimmed) throw new Error(`${fieldName} 为空，请到「设置」里填写。`);
+  const bad = [...trimmed].find((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) > 0x7e);
+  if (bad !== undefined) {
+    const code = bad.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
+    throw new Error(
+      `${fieldName} 里含有中文或全角字符（“${bad}”，U+${code}），接口地址和 Key 只能是英文字母、数字和符号。\n` +
+      `请到「设置」里重新粘贴这一栏，注意不要带中文引号、空格或说明文字。`
+    );
+  }
+  return trimmed;
+}
+
 // 拉取 OpenAI 兼容接口的模型列表（在主进程发起以规避浏览器跨域）
 async function fetchLlmModels({ baseUrl, apiKey }) {
   if (!baseUrl) throw new Error('缺少接口地址');
   if (!apiKey) throw new Error('缺少 API Key');
+  const safeKey = assertAsciiHeader(apiKey, 'API Key');
   const bases = buildLlmBaseCandidates(baseUrl);
   let lastErr = null;
   for (const b of bases) {
-    const url = `${b}/models`;
+    // baseUrl 也可能被塞进中文，直接在这里拦，否则 fetch 会抛英文 TypeError
+    const safeBase = assertAsciiHeader(b, '接口地址');
+    const url = `${safeBase}/models`;
     const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${apiKey}` },
+      headers: { Authorization: `Bearer ${safeKey}` },
     });
     if (res.ok) {
       const text = await res.text();
@@ -195,7 +230,7 @@ async function listClonedVoices({ apiKey }) {
     });
     const list = (data && data.output && data.output.voice_list) || [];
     for (const v of list) {
-      custom.push({ id: v.voice_id, model: v.target_model, status: v.status });
+      custom.push({ id: v.voice_id, model: v.target_model || deriveModelFromVoiceId(v.voice_id), status: v.status });
     }
     if (list.length < pageSize) break;
     pageIndex += 1;
@@ -204,7 +239,8 @@ async function listClonedVoices({ apiKey }) {
 }
 
 // 合并返回克隆音色与内置音色
-async function listVoices({ apiKey }) {
+// 【改造】按模型族返回对应音色体系，避免 Qwen 界面里出现 longxiaochun 这种不兼容音色
+async function listVoices({ apiKey, model }) {
   let custom = [];
   let error = null;
   try {
@@ -212,7 +248,17 @@ async function listVoices({ apiKey }) {
   } catch (err) {
     error = String((err && err.message) || err);
   }
-  return { custom, builtin: BUILTIN_VOICES, error };
+  const isQwen = /^qwen/i.test(String(model || ''));
+  const builtin = isQwen ? QWEN_VOICES : BUILTIN_VOICES;
+  return {
+    custom,
+    builtin,
+    voiceFamily: isQwen ? 'qwen' : 'cosyvoice',
+    defaultVoice: isQwen ? QWEN_DEFAULT_VOICE : COSY_DEFAULT_VOICE,
+    models: KNOWN_TTS_MODELS,
+    defaultModel: DEFAULT_TTS_MODEL,
+    error,
+  };
 }
 
 // 创建克隆音色：复用临时 OSS 上传获取 oss:// 地址 → create_voice → 轮询至可用
@@ -226,9 +272,17 @@ async function createVoice({ apiKey, targetModel, audioPath, prefix }) {
   let audioRef;
   try {
     audioRef = await uploadToTempOss({ apiKey, model, filePath: audioPath });
-  } catch {
-    // 回退到 Base64 Data URI
+  } catch (uploadErr) {
+    // 【留痕】按管理员决定，暂不改"回退 Base64"这个逻辑（克隆音色不是第一阶段必经路径），
+    // 但原因必须记下来，否则真出问题时完全看不出是上传失败引起的。
+    console.warn(
+      `[createVoice] 上传临时 OSS 失败，回退 Base64：${uploadErr?.message || uploadErr}`
+    );
     const buf = fs.readFileSync(audioPath);
+    const sizeMb = (buf.length / 1024 / 1024).toFixed(1);
+    if (buf.length > 10 * 1024 * 1024) {
+      console.warn(`[createVoice] 参考音频 ${sizeMb}MB，Base64 后约 ${(buf.length * 1.34 / 1024 / 1024).toFixed(1)}MB，可能被服务端拒绝`);
+    }
     audioRef = `data:audio/wav;base64,${buf.toString('base64')}`;
   }
 

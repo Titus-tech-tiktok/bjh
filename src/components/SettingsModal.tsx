@@ -2,6 +2,16 @@ import React from 'react';
 import { X, Edit3, Trash2 } from 'lucide-react';
 import { AppSettings, PromptPreset, MsgState, VoiceOptions, MasterTask } from '../types';
 
+// 从克隆音色 ID 前缀推断对应模型（接口未返回 target_model 时的兜底），与后端 bailian.js 保持一致
+function deriveModelFromVoiceId(voiceId: string): string {
+  const s = String(voiceId || '');
+  const cosy = s.match(/^(cosyvoice-v[\d.]+(?:-(?:flash|plus))?)/i);
+  if (cosy) return cosy[1];
+  const qwen = s.match(/^(qwen[a-z0-9.\-]*?-tts(?:-[a-z]+)*)/i);
+  if (qwen) return qwen[1];
+  return '';
+}
+
 export interface SettingsModalProps {
   showSettings: boolean;
   setShowSettings: (v: boolean) => void;
@@ -47,6 +57,7 @@ export interface SettingsModalProps {
   addCustomGroup: (name: string) => void;
   onPickMaterialFolder: () => void;
   onPickOutputFolder: () => void;
+  onSaved?: () => void;
 }
 
 export default function SettingsModal(props: SettingsModalProps) {
@@ -60,8 +71,90 @@ export default function SettingsModal(props: SettingsModalProps) {
     handlePickCloneAudio, cloneAudioName, handleCloneVoice, cloning,
     groups, setGroups, setTasks, selectedCreateGroup, setSelectedCreateGroup,
     filterGroup, setFilterGroup, settingsGroupInput, setSettingsGroupInput, addCustomGroup,
-    onPickMaterialFolder, onPickOutputFolder,
+    onPickMaterialFolder, onPickOutputFolder, onSaved,
   } = props;
+
+  // ===== 接口连通性测试（本地状态，不污染设置） =====
+  const [testing, setTesting] = React.useState({ llm: false, bailian: false, proxy: false });
+  const [testMsg, setTestMsg] = React.useState<{ llm: MsgState; bailian: MsgState; proxy: MsgState; cookie: MsgState }>({
+    llm: null,
+    bailian: null,
+    proxy: null,
+    cookie: null,
+  });
+
+  // 保存反馈状态
+  const [saveMsg, setSaveMsg] = React.useState<{ text: string; ok: boolean } | null>(null);
+
+  // 文案接口测试：走真实 generateScripts，生成 1 条短文案即证明 key/地址/模型都对
+  const handleTestLlm = async () => {
+    if (!settings.llmKey) {
+      setTestMsg((p) => ({ ...p, llm: { text: '请先填写 API Key', ok: false } }));
+      return;
+    }
+    setTesting((p) => ({ ...p, llm: true }));
+    setTestMsg((p) => ({ ...p, llm: { text: '正在请求…', ok: true } }));
+    try {
+      const api = (window as any).baijinlaiAPI;
+      const raw = await api.generateScripts({
+        baseUrl: settings.llmUrl,
+        apiKey: settings.llmKey,
+        model: settings.llmModel,
+        systemPrompt: '你是一名口播文案助手。',
+        topic: '测试连通性',
+        count: 1,
+      });
+      // 返回结构已改为 { scripts, errors }；兼容旧数组形态
+      const out: string[] = Array.isArray(raw) ? raw : (raw?.scripts || []);
+      const errs = Array.isArray(raw) ? [] : (raw?.errors || []);
+      if ((!out || out.length === 0) && errs.length > 0) {
+        throw new Error(errs[0]?.message || '生成失败');
+      }
+      const sample = (out?.[0] || '').slice(0, 40);
+      setTestMsg((p) => ({ ...p, llm: { text: `✅ 连通，示例：${sample}…`, ok: true } }));
+    } catch (err: any) {
+      setTestMsg((p) => ({ ...p, llm: { text: `❌ ${err?.message || err}`, ok: false } }));
+    } finally {
+      setTesting((p) => ({ ...p, llm: false }));
+    }
+  };
+
+  // 语音接口测试：调 listVoices，能返回音色列表即证明 DashScope Key 有效
+  const handleTestBailian = async () => {
+    if (!settings.bailianKey) {
+      setTestMsg((p) => ({ ...p, bailian: { text: '请先填写 DashScope API Key', ok: false } }));
+      return;
+    }
+    setTesting((p) => ({ ...p, bailian: true }));
+    setTestMsg((p) => ({ ...p, bailian: { text: '正在请求…', ok: true } }));
+    try {
+      const api = (window as any).baijinlaiAPI;
+      const res = await api.listBailianVoices({ apiKey: settings.bailianKey, model: settings.bailianTtsModel });
+      if (res?.error) {
+        setTestMsg((p) => ({ ...p, bailian: { text: `❌ ${res.error}`, ok: false } }));
+      } else {
+        const customCount = res?.custom?.length || 0;
+        const builtinCount = res?.builtin?.length || 0;
+        setTestMsg((p) => ({
+          ...p,
+          bailian: { text: `✅ 连通：${customCount} 个克隆音色 / ${builtinCount} 个系统音色`, ok: true },
+        }));
+      }
+    } catch (err: any) {
+      setTestMsg((p) => ({ ...p, bailian: { text: `❌ ${err?.message || err}`, ok: false } }));
+    } finally {
+      setTesting((p) => ({ ...p, bailian: false }));
+    }
+  };
+  // 选中克隆音色时，自动把「语音合成模型」同步为该音色对应的模型
+  const handleVoiceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const id = e.target.value;
+    const next: AppSettings = { ...settings, bailianVoice: id };
+    const matched = voiceOptions.custom.find((v) => v.id === id);
+    const target = matched?.model || deriveModelFromVoiceId(id);
+    if (target) next.bailianTtsModel = target;
+    setSettings(next);
+  };
 
   if (!showSettings) return null;
 
@@ -79,6 +172,118 @@ export default function SettingsModal(props: SettingsModalProps) {
         </div>
 
         <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto text-xs">
+          {/* 0. 网络代理 */}
+          <div className="space-y-3">
+            <div className="font-semibold text-zinc-300">网络代理</div>
+            <div className="text-[11px] text-zinc-500 leading-relaxed">
+              主进程的网络请求默认不跟随系统代理。若接口域名需要科学上网（如 api.laozhang.ai），
+              请选择「跟随系统」或手动填写代理地址。
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="text-zinc-400 block mb-1">代理模式</label>
+                <select
+                  value={settings.proxyMode || 'system'}
+                  onChange={(e) => {
+                    const mode = e.target.value as 'system' | 'manual' | 'off';
+                    setSettings({ ...settings, proxyMode: mode });
+                    (window as any).baijinlaiAPI?.proxyApply?.({ mode, proxyUrl: settings.proxyUrl })
+                      ?.then((r: any) => setTestMsg((p) => ({ ...p, proxy: { text: `✅ ${r.note}`, ok: true } })))
+                      ?.catch((err: any) => setTestMsg((p) => ({ ...p, proxy: { text: `❌ ${err?.message || err}`, ok: false } })));
+                  }}
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
+                >
+                  <option value="system">跟随系统</option>
+                  <option value="manual">手动填写</option>
+                  <option value="off">直连（不用代理）</option>
+                </select>
+              </div>
+              <div className="col-span-2">
+                <label className="text-zinc-400 block mb-1">代理地址（手动模式才生效）</label>
+                <div className="flex gap-2">
+                  <input
+                    value={settings.proxyUrl || ''}
+                    onChange={(e) => setSettings({ ...settings, proxyUrl: e.target.value })}
+                    placeholder="http://127.0.0.1:7892"
+                    disabled={(settings.proxyMode || 'system') !== 'manual'}
+                    className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200 disabled:opacity-40"
+                  />
+                  <button
+                    onClick={() => {
+                      const mode = settings.proxyMode || 'system';
+                      setTesting((p) => ({ ...p, proxy: true }));
+                      (window as any).baijinlaiAPI?.proxyApply?.({ mode, proxyUrl: settings.proxyUrl })
+                        ?.then((r: any) => setTestMsg((p) => ({ ...p, proxy: { text: `✅ ${r.note}`, ok: true } })))
+                        ?.catch((err: any) => setTestMsg((p) => ({ ...p, proxy: { text: `❌ ${err?.message || err}`, ok: false } })))
+                        ?.finally(() => setTesting((p) => ({ ...p, proxy: false })));
+                    }}
+                    className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs cursor-pointer whitespace-nowrap"
+                  >
+                    应用代理
+                  </button>
+                </div>
+              </div>
+            </div>
+            {testMsg.proxy && (
+              <span className={`text-xs ${testMsg.proxy.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                {testMsg.proxy.text}
+              </span>
+            )}
+          </div>
+          {/* 0.5 Cookie 文件（抖音等需登录态的平台） */}
+          <div className="space-y-3">
+            <div className="font-semibold text-zinc-300">平台登录 Cookie（可选）</div>
+            <div className="text-[11px] text-zinc-500 leading-relaxed">
+              抖音、小红书等平台需要登录态才能解析视频。用浏览器插件（如 Get cookies.txt）导出
+              cookies.txt 后在此选择。B站、YouTube 等公开平台一般不需要。
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={settings.cookiesFile || ''}
+                readOnly
+                placeholder="未选择 cookie 文件"
+                className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-300 text-[11px]"
+              />
+              <button
+                onClick={async () => {
+                  const api = (window as any).baijinlaiAPI;
+                  const r = await api?.selectCookiesFile?.();
+                  if (!r) return;
+                  if (r.valid === false) {
+                    setTestMsg((p) => ({
+                      ...p,
+                      cookie: { text: `❌ 文件格式不对：${r.error || '不是 Netscape cookie 格式'}`, ok: false },
+                    }));
+                    return;
+                  }
+                  setSettings({ ...settings, cookiesFile: r.path });
+                  setTestMsg((p) => ({
+                    ...p,
+                    cookie: { text: `✅ 已导入，包含 ${r.domainCount || 0} 个域名的 Cookie`, ok: true },
+                  }));
+                }}
+                className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs cursor-pointer whitespace-nowrap"
+              >
+                选择文件
+              </button>
+              {settings.cookiesFile && (
+                <button
+                  onClick={() => {
+                    setSettings({ ...settings, cookiesFile: '' });
+                    setTestMsg((p) => ({ ...p, cookie: null }));
+                  }}
+                  className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-red-900/60 text-zinc-400 hover:text-red-300 text-xs cursor-pointer whitespace-nowrap"
+                >
+                  清除
+                </button>
+              )}
+            </div>
+            {testMsg.cookie && (
+              <span className={`text-xs ${testMsg.cookie.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                {testMsg.cookie.text}
+              </span>
+            )}
+          </div>
           {/* 1. AI 文案接口 */}
           <div className="space-y-3">
             <div className="font-semibold text-zinc-300">AI 文案接口</div>
@@ -118,6 +323,18 @@ export default function SettingsModal(props: SettingsModalProps) {
               >
                 获取模型
               </button>
+              <button
+                onClick={handleTestLlm}
+                disabled={testing.llm}
+                className="px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs cursor-pointer"
+              >
+                {testing.llm ? '测试中…' : '测试文案接口'}
+              </button>
+              {testMsg.llm && (
+                <span className={`text-xs ${testMsg.llm.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                  {testMsg.llm.text}
+                </span>
+              )}
               <datalist id="llm-models-list">
                 {llmModels.map((m) => (
                   <option key={m} value={m} />
@@ -224,21 +441,53 @@ export default function SettingsModal(props: SettingsModalProps) {
                   onChange={(e) => setSettings({ ...settings, bailianKey: e.target.value })}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
                 />
+                <div className="flex items-center gap-3 mt-2 flex-wrap">
+                  <button
+                    onClick={handleTestBailian}
+                    disabled={testing.bailian}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs cursor-pointer"
+                  >
+                    {testing.bailian ? '测试中…' : '测试语音接口'}
+                  </button>
+                  {testMsg.bailian && (
+                    <span className={`text-xs ${testMsg.bailian.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                      {testMsg.bailian.text}
+                    </span>
+                  )}
+                </div>
               </div>
               <div>
                 <label className="text-zinc-400 block mb-1">语音合成模型</label>
-                <input
+                <select
                   value={settings.bailianTtsModel}
                   onChange={(e) => setSettings({ ...settings, bailianTtsModel: e.target.value })}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
-                />
+                >
+                  <option value="qwen3-tts-flash">qwen3-tts-flash（推荐）</option>
+                  <option value="qwen3-tts-instruct-flash">qwen3-tts-instruct-flash（指令控制）</option>
+                  <option value="cosyvoice-v2">cosyvoice-v2</option>
+                  <option value="cosyvoice-v1">cosyvoice-v1</option>
+                  {![
+                    'qwen3-tts-flash',
+                    'qwen3-tts-instruct-flash',
+                    'cosyvoice-v2',
+                    'cosyvoice-v1',
+                  ].includes(settings.bailianTtsModel) && (
+                    <option value={settings.bailianTtsModel}>
+                      {settings.bailianTtsModel}（当前值，可能无效）
+                    </option>
+                  )}
+                </select>
+                <div className="text-[11px] text-zinc-500 mt-1 leading-relaxed">
+                  注意：音色 ID 前缀（如 qwen-audio-3.0-tts-flash）不是模型名，填进去会报 url error
+                </div>
               </div>
               <div className="col-span-2">
                 <label className="text-zinc-400 block mb-1">默认音色</label>
                 <div className="flex items-center gap-2">
                   <select
                     value={settings.bailianVoice}
-                    onChange={(e) => setSettings({ ...settings, bailianVoice: e.target.value })}
+                    onChange={handleVoiceChange}
                     className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-zinc-200"
                   >
                     {voiceOptions.custom.length > 0 && (
@@ -254,10 +503,22 @@ export default function SettingsModal(props: SettingsModalProps) {
                           <option key={v.id} value={v.id}>{v.name}</option>
                         ))
                       ) : (
-                        <option value="longxiaochun">longxiaochun</option>
+                        <option value="Cherry">Cherry</option>
                       )}
                     </optgroup>
                   </select>
+                  {(() => {
+                    const clone = voiceOptions.custom.find((v) => v.id === settings.bailianVoice);
+                    if (!clone) return null;
+                    if (clone.model && clone.model !== settings.bailianTtsModel) {
+                      return (
+                        <div className="text-[11px] text-amber-400 mt-1 leading-relaxed">
+                          ⚠ 该克隆音色属于模型 {clone.model}，与当前模型 {settings.bailianTtsModel} 不一致，试听可能失败。建议切换模型或改选系统音色。
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
                   <button
                     onClick={handleAudition}
                     disabled={auditioning}
@@ -461,13 +722,52 @@ export default function SettingsModal(props: SettingsModalProps) {
           </div>
         </div>
 
-        <div className="px-6 py-3.5 border-t border-zinc-800 bg-zinc-900/60 flex justify-end">
-          <button
-            onClick={() => setShowSettings(false)}
-            className="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-600 text-zinc-950 font-semibold text-xs cursor-pointer"
-          >
-            保存设置
-          </button>
+        <div className="px-6 py-3.5 border-t border-zinc-800 bg-zinc-900/60 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            {saveMsg ? (
+              <span className={`text-xs ${saveMsg.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                {saveMsg.text}
+              </span>
+            ) : (
+              <span className="text-[11px] text-zinc-500">
+                修改会自动保存，关闭窗口不会丢失
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => {
+                // 手动落盘一次并给出明确反馈。
+                // 界面上任何改动已由 App 的 useEffect 自动写入 localStorage，
+                // 这里再显式写一次，并校验读回值，确保用户看到"真的存住了"。
+                try {
+                  const payload = JSON.stringify(settings);
+                  localStorage.setItem('baijinlai_api_settings', payload);
+                  const back = localStorage.getItem('baijinlai_api_settings');
+                  if (back !== payload) {
+                    setSaveMsg({ text: '❌ 写入校验失败，设置可能未保存', ok: false });
+                    return;
+                  }
+                  setSaveMsg({ text: `✅ 已保存（${new Date().toLocaleTimeString()}）`, ok: true });
+                  onSaved?.();
+                } catch (err) {
+                  setSaveMsg({
+                    text: `❌ 保存失败：${String((err as any)?.message || err)}`,
+                    ok: false,
+                  });
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs cursor-pointer"
+            >
+              保存并校验
+            </button>
+            <button
+              onClick={() => setShowSettings(false)}
+              className="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-600 text-zinc-950 font-semibold text-xs cursor-pointer"
+            >
+              完成
+            </button>
+          </div>
         </div>
       </div>
     </div>
